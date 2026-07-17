@@ -81,10 +81,12 @@ h1{font-family:'Black Han Sans',sans-serif;font-size:clamp(32px,8.5vw,50px);line
 
 #stage{position:relative;flex:1;width:100%;overflow:hidden;}
 #stage.fever::before{content:'';position:absolute;inset:0;z-index:1;pointer-events:none;
-  background:linear-gradient(180deg,rgba(255,0,128,.14),rgba(0,229,208,.14));
-  animation:feverhue 1.2s linear infinite;}
-@keyframes feverhue{from{filter:hue-rotate(0)}to{filter:hue-rotate(360deg)}}
-#stage.fever #hitline{animation:feverhue 1.2s linear infinite;}
+  background:linear-gradient(180deg,rgba(255,0,128,.16),rgba(0,229,208,.16));
+  animation:feverpulse .6s ease-in-out infinite alternate;}
+@keyframes feverpulse{from{opacity:.4}to{opacity:1}}
+#stage.fever #hitline{background:linear-gradient(90deg,#ff4d9e,#ffd54a,#00e5d0,#ff4d9e);background-size:300% 100%;
+  animation:feverline 1s linear infinite;box-shadow:0 0 20px #ffd54a;}
+@keyframes feverline{from{background-position:0% 0}to{background-position:300% 0}}
 #stage.shake{animation:shake .3s;}
 @keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-8px)}40%{transform:translateX(7px)}60%{transform:translateX(-5px)}80%{transform:translateX(4px)}}
 
@@ -316,23 +318,27 @@ function unlockAudio(){
 ['touchstart','mousedown','keydown'].forEach(ev=>window.addEventListener(ev,unlockAudio,{once:true,passive:true}));
 const SCALE=[261.63,293.66,329.63,392.00,440.00,523.25,587.33,659.25];
 function tone(freq,dur=0.22,type='triangle',vol=0.4){
+  try{
   const ac=audio(),o=ac.createOscillator(),g=ac.createGain();
   o.type=type;o.frequency.value=freq;
   g.gain.setValueAtTime(vol,ac.currentTime);
   g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+dur);
   o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+dur);
+  }catch(e){}
 }
-function kick(){const ac=audio(),o=ac.createOscillator(),g=ac.createGain();
+function kick(){try{const ac=audio(),o=ac.createOscillator(),g=ac.createGain();
   o.frequency.setValueAtTime(140,ac.currentTime);o.frequency.exponentialRampToValueAtTime(45,ac.currentTime+0.12);
   g.gain.setValueAtTime(0.45,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.15);
-  o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+0.16);}
+  o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+0.16);}catch(e){}}
 function missSound(){ tone(110,0.25,'sawtooth',0.12); }
 function bombSound(){
+  try{
   const ac=audio(),o=ac.createOscillator(),g=ac.createGain();
   o.type='sawtooth';o.frequency.setValueAtTime(220,ac.currentTime);
   o.frequency.exponentialRampToValueAtTime(40,ac.currentTime+0.35);
   g.gain.setValueAtTime(0.4,ac.currentTime);g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+0.4);
   o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+0.42);
+  }catch(e){}
   noiseHit(0.3,0.3,400);
 }
 
@@ -346,12 +352,14 @@ function noiseBuffer(){
   noiseBuf=b; return b;
 }
 function noiseHit(dur,vol,freq){
+  try{
   const ac=audio(),src=ac.createBufferSource(),g=ac.createGain(),f=ac.createBiquadFilter();
   src.buffer=noiseBuffer();f.type='highpass';f.frequency.value=freq;
   g.gain.setValueAtTime(vol,ac.currentTime);
   g.gain.exponentialRampToValueAtTime(0.001,ac.currentTime+dur);
   src.connect(f);f.connect(g);g.connect(ac.destination);
   src.start();src.stop(ac.currentTime+dur+0.02);
+  }catch(e){}
 }
 const NF=s=>261.63*Math.pow(2,s/12);
 const BASS_ROOT=[5,7,4,9];
@@ -625,6 +633,17 @@ function layout(){
   judgeEl.style.top=(hitY-120)+'px';
 }
 window.addEventListener('resize',layout);
+/* 화면을 벗어났다 돌아오면 그 시간만큼 게임 시계를 뒤로 밀어 자연스럽게 이어짐 */
+let hiddenAt=0;
+document.addEventListener('visibilitychange',()=>{
+  if(!G||!G.running||G.over) return;
+  if(document.hidden){ hiddenAt=performance.now()/1000; }
+  else if(hiddenAt){
+    const gap=performance.now()/1000-hiddenAt;
+    G.start+=gap;
+    hiddenAt=0;
+  }
+});
 
 /* ═══════ 이펙트 ═══════ */
 function burst(lane,color,count=8){
@@ -670,12 +689,22 @@ function endFever(){
 /* ═══════ 메인 루프 ═══════ */
 function loop(){
   if(!G||G.over){return;}
+  try{ frame(); }catch(e){ console.error(e); }
+  if(G && !G.over) rafId=requestAnimationFrame(loop);
+}
+function frame(){
   const now=performance.now()/1000-G.start;
   const {song,notes}=G;
   const laneW=stage.clientWidth/4;
 
   const beat=60/song.bpm, step=beat/2;
-  while(now>G.musicT){ playStep(G.stepIdx); G.stepIdx++; G.musicT+=step; }
+  // 프레임이 끊겨 0.5초 이상 밀렸으면 밀린 음표는 건너뛰고 현재 위치로 점프 (폭주 방지)
+  if(now-G.musicT>0.5){
+    G.stepIdx=Math.ceil(now/step);
+    G.musicT=G.stepIdx*step;
+  }
+  let guard=0;
+  while(now>G.musicT && guard<4){ playStep(G.stepIdx); G.stepIdx++; G.musicT+=step; guard++; }
 
   if(G.fever){
     const remain=G.feverEnd-now;
@@ -726,7 +755,6 @@ function loop(){
     }
   }
   if(now>song.len+1.5){ G.finished=true; finish(false); return; }
-  rafId=requestAnimationFrame(loop);
 }
 
 /* ═══════ 입력 & 판정 ═══════ */
